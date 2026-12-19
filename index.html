@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Excel to Chart Studio</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#1d2330;--muted:#6b7280;--border:#e3e6eb;--accent:#3399cc}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+header{padding:18px 24px;background:var(--card);border-bottom:1px solid var(--border)}
+h1{font-size:18px;margin:0}
+main{max-width:1100px;margin:0 auto;padding:20px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;min-width:64px}
+button,.file-btn,input,select,textarea{font:inherit;font-size:14px;padding:8px 14px;border:1px solid var(--border);background:#fff;border-radius:8px;color:var(--text)}
+button{cursor:pointer}
+button:hover{border-color:#9aa3b2}
+button.active{background:var(--text);color:#fff;border-color:var(--text)}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+.file-btn{cursor:pointer;display:inline-block}
+input[type=file]{display:none}
+textarea{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;resize:vertical;padding:10px}
+.swatch{display:inline-flex;gap:2px;vertical-align:middle;margin-right:8px}
+.swatch i{width:12px;height:12px;border-radius:2px;display:inline-block}
+.hex{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:14px}
+.hex b{color:var(--text);font-weight:600}
+.chart-wrap{position:relative;width:100%;height:360px}
+.msg{font-size:13px;color:var(--muted);min-height:18px}
+.err{color:#b42318}
+</style>
+</head>
+<body>
+<header><h1>Excel → Chart Studio</h1></header>
+
+<main>
+  <section class="card">
+    <div class="row">
+      <span class="label">Input</span>
+      <label class="file-btn">Upload Excel / CSV<input type="file" id="file" accept=".xlsx,.xls,.csv"></label>
+      <button id="sample">Load sample</button>
+    </div>
+    <div style="margin-top:12px">
+      <textarea id="paste" rows="7" placeholder="Or paste straight from Excel (copy the table including the header row):&#10;Q Nos	Questions	Agree	Disagree	No Idea&#10;Q1	Culture is good	6	12	2&#10;Q2	Culture is Evil	13	6	1"></textarea>
+    </div>
+    <div class="row" style="margin-top:8px"><button id="applyPaste" class="primary">Use pasted data</button></div>
+  </section>
+
+  <section class="card">
+    <div class="row"><span class="label">Chart</span>
+      <button data-type="diverging">Diverging</button>
+      <button data-type="stacked">Stacked 100%</button>
+      <button data-type="grouped">Grouped (counts)</button>
+      <span class="label" style="min-width:auto;margin-left:12px">Question text</span>
+      <button id="fontDown">A−</button>
+      <button id="fontUp">A+</button>
+    </div>
+    <div class="row" style="margin-top:12px"><span class="label">Palette</span><span id="palettes" class="row"></span></div>
+    <div id="hex" class="hex" style="margin:10px 0 0 80px"></div>
+    <div class="row" style="margin-top:14px">
+      <span class="label">Sheet</span>
+      <select id="sheet" style="display:none"></select>
+      <input id="title" placeholder="Chart title" style="flex:1;min-width:200px">
+      <button id="dl" class="primary">Download PNG</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div id="wrap" class="chart-wrap"><canvas id="cv"></canvas></div>
+    <p id="msg" class="msg"></p>
+  </section>
+</main>
+
+<script>
+const PALETTES = {
+  "Original": {SD:"#FF8C00", D:"#FFCB85", N:"#D9D9D9", A:"#AEDCEE", SA:"#3399CC", generic:["#3399CC","#FF8C00","#8C8C8C","#FFCB85","#AEDCEE"]},
+};
+const ORDER = ["SA","A","N","D","SD"];
+const LABELS = {SD:"Strongly Disagree", D:"Disagree", N:"No Idea / Neutral", A:"Agree", SA:"Strongly Agree"};
+const SAMPLE_ROWS = [
+  ["Q Nos","Questions","Agree","Disagree","No Idea"],
+  ["Q1","Culture is good",6,12,2],
+  ["Q2","Culture is Evil",13,6,1],
+  ["Q3","Culture helps me to understand Christ",7,12,1],
+  ["Q4","Need to change culture",11,6,3],
+  ["Q5","Agree with the missionaries' new practices.",8,11,1],
+  ["Q6","Cultural changes create problems.",14,6,4],
+  ["Q7","Cultural practices are declining because of Christianity.",15,5,1],
+  ["Q8","Agree with the functional substitute.",2,15,3],
+  ["Q9","Persecution due to cultural change",12,8,0],
+  ["Q10","Culture and gospel are both important",13,7,0]
+];
+
+let wb = null, data = null, chart = null;
+let UNIT = "%", MIN_LABEL = 2.5;
+let LABEL_PX = 13;
+let X0 = null;
+const state = {type:"diverging", palette:"Original"};
+const $ = id => document.getElementById(id);
+const fmt = v => (Math.round(v*10)/10) + UNIT;
+
+function likertKey(h){
+  const s = String(h).toLowerCase();
+  if (/strongly\s*disagree/.test(s)) return "SD";
+  if (/strongly\s*agree/.test(s)) return "SA";
+  if (/disagree/.test(s)) return "D";
+  if (/agree/.test(s)) return "A";
+  if (/no\s*idea|neutral|don.?t know/.test(s)) return "N";
+  return null;
+}
+
+const isNum = v => v != null && String(v).trim() !== "" && !isNaN(Number(String(v).replace(/[%,]/g, "")));
+const num = v => Number(String(v).replace(/[%,]/g, ""));
+
+function parseRows(rows){
+  rows = rows.filter(r => r && r.some(c => c != null && String(c).trim() !== ""));
+  let h = -1;
+  for (let i = 0; i < Math.min(rows.length, 5); i++){
+    if (rows[i].some(c => /agree|question|q\s*nos?/i.test(String(c ?? "")))) { h = i; break; }
+  }
+  const body = rows.slice(h + 1);
+  const ncols = Math.max(...rows.map(r => r.length));
+  const cols = [...Array(ncols).keys()];
+  let qnoCol = -1, qCol = -1, valCols = [];
+  if (h >= 0){
+    const headers = rows[h].map(c => String(c ?? "").trim());
+    headers.forEach((H, c) => { if (/^q\s*nos?\.?$/i.test(H)) qnoCol = c; else if (/question/i.test(H)) qCol = c; });
+    headers.forEach((H, c) => { if (c !== qnoCol && c !== qCol && H) valCols.push({c, name: H}); });
+  } else {
+    const numeric = cols.filter(c => body.some(r => isNum(r[c])));
+    const names = ["Agree","Disagree","No Idea"];
+    numeric.forEach((c, i) => valCols.push({c, name: names[i] || ("Col " + (i + 1))}));
+  }
+  valCols = valCols.filter(v => body.some(r => isNum(r[v.c])));
+  if (qCol < 0) qCol = cols.find(c => c !== qnoCol && !valCols.some(v => v.c === c)) ?? 0;
+
+  const dataRows = body.filter(r => r && String(r[qCol] ?? "").trim() !== "" && valCols.some(v => isNum(r[v.c])));
+  if (!dataRows.length) throw new Error("No data rows found. Expected columns: Q Nos, Questions, then Agree / Disagree / No Idea.");
+  const labels = dataRows.map(r => {
+    const q = String(r[qCol]).trim();
+    const n = qnoCol >= 0 ? String(r[qnoCol] ?? "").trim() : "";
+    return n ? `${n}. ${q}` : q;
+  });
+  const series = valCols.map(v => ({
+    name: v.name, key: likertKey(v.name),
+    values: dataRows.map(r => isNum(r[v.c]) ? num(r[v.c]) : 0)
+  }));
+  if (!series.length) throw new Error("No value columns found. Add a header for each value column (e.g. Agree, Disagree, No Idea).");
+  return {labels, series};
+}
+
+function parseLine(line){
+  if (line.includes("\t")) return line.split("\t");
+  const out = []; let cur = "", q = false;
+  for (const ch of line){
+    if (ch === '"') q = !q;
+    else if (ch === "," && !q) { out.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+const parseText = text => text.split(/\r?\n/).filter(l => l.trim() !== "").map(l => parseLine(l).map(c => c.trim()));
+
+// Values as percent of each row's total (used by Diverging and Stacked)
+function pctSeries(){
+  const tot = data.labels.map((_, j) => data.series.reduce((t, s) => t + s.values[j], 0));
+  return data.series.map(s => ({...s, values: s.values.map((v, j) => tot[j] ? v / tot[j] * 100 : 0)}));
+}
+const STRONG = {"Original":{A:"#3399CC",D:"#FF8C00"}, "Teal & Coral":{A:"#1D7874",D:"#C0392B"}, "Violet & Blue":{A:"#1565C0",D:"#6A1B9A"}};
+const threeWay = () => !!data && !data.series.some(s => s.key === "SA" || s.key === "SD");
+const col = k => (STRONG[state.palette] && threeWay() && STRONG[state.palette][k]) || PALETTES[state.palette][k];
+const colorFor = (s, i) => s.key ? col(s.key) : PALETTES[state.palette].generic[i % 5];
+
+const valueLabels = {
+  id: "valueLabels",
+  afterDatasetsDraw(c){
+    const ctx = c.ctx;
+    ctx.save();
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.fillStyle = "#1d2330";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "bold " + LABEL_PX + "px system-ui, sans-serif";
+    ctx.textAlign = "left";
+    c.data.labels.forEach((lab, j) => ctx.fillText(lab, 4, c.scales.y.getPixelForValue(j)));
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    c.data.datasets.forEach((ds, i) => {
+      if (ds.spacer) return;
+      c.getDatasetMeta(i).data.forEach((bar, j) => {
+        if (ds.noNeutral){ ctx.strokeStyle = "#9aa0a6"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(bar.x, bar.y); ctx.lineTo(bar.x + 40, bar.y); ctx.stroke(); ctx.fillStyle = "#1d2330"; ctx.textAlign = "left"; ctx.fillText("0%", bar.x + 46, bar.y); ctx.textAlign = "center"; return; }
+        const v = Math.abs(ds.data[j]);
+        if (!(v >= MIN_LABEL)) return;
+        if (ds.neutral){ ctx.textAlign = "left"; ctx.fillText(fmt(v), bar.x + 6, bar.y); ctx.textAlign = "center"; return; }
+        ctx.fillText(fmt(v), (bar.x + bar.base) / 2, bar.y);
+      });
+    });
+    const ca = c.chartArea;
+    ctx.strokeStyle = "#d9dde3"; ctx.lineWidth = 1;
+    const ys = c.scales.y, n = c.data.labels.length;
+    for (let j = 0; j < n; j++){
+      const y = j < n - 1 ? (ys.getPixelForValue(j) + ys.getPixelForValue(j + 1)) / 2 : ca.bottom;
+      ctx.beginPath(); ctx.moveTo(4, y); ctx.lineTo(ca.right, y); ctx.stroke();
+    }
+    if (X0 !== null){
+      const sx0 = c.scales.x, cut = sx0.getPixelForValue(X0) - 18;
+      ctx.fillStyle = "#6b7280"; ctx.font = "11px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+      for (let v = Math.ceil(sx0.min / 20) * 20; v <= X0 - 6; v += 20){
+        const x = sx0.getPixelForValue(v);
+        if (x < ca.left || x > cut) continue;
+        ctx.fillText(Math.abs(v) + "%", x, ca.bottom + 6);
+      }
+    }
+    if (X0 !== null){
+      const sx = c.scales.x, x0 = sx.getPixelForValue(X0);
+      ctx.fillStyle = "#6b7280"; ctx.font = "11px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+      for (let t = 0; t <= 100; t += 20){
+        const x = sx.getPixelForValue(X0 + t);
+        if (x > ca.right) break;
+        ctx.fillText(t + "%", x, ca.bottom + 6);
+      }
+    }
+    ctx.restore();
+  }
+};
+const whiteBg = {
+  id: "whiteBg",
+  beforeDraw(c){ c.ctx.save(); c.ctx.fillStyle = "#fff"; c.ctx.fillRect(0, 0, c.width, c.height); c.ctx.restore(); }
+};
+
+function baseOpts(scales){
+  const t = $("title").value.trim();
+  const mc = document.createElement("canvas").getContext("2d");
+  mc.font = "bold " + LABEL_PX + "px system-ui, sans-serif";
+  const padL = Math.max(...data.labels.map(l => mc.measureText(l).width)) + 16;
+  scales.y = {...scales.y, ticks: {...(scales.y.ticks || {}), display: false}, border: {display: false}};
+  return {
+    responsive: true, maintainAspectRatio: false, indexAxis: "y", devicePixelRatio: 2,
+    layout: {padding: {left: padL, right: 40, bottom: 26}},
+    plugins: {
+      legend: {position: "top", labels: {filter: i => i.text.trim() !== ""}},
+      title: {display: !!t, text: t, font: {size: 16}},
+      tooltip: {
+        filter: i => i.dataset.label.trim() !== "",
+        callbacks: {label: c => c.dataset.label + ": " + fmt(Math.abs(c.parsed.x))}
+      }
+    },
+    scales
+  };
+}
+
+function divergingCfg(){
+  const p = PALETTES[state.palette];
+  const sers = pctSeries();
+  const get = k => sers.find(s => s.key === k);
+  const neg = ["D","SD"].map(get).filter(Boolean);
+  const pos = ["A","SA"].map(get).filter(Boolean);
+  const N = get("N");
+  const L = data.labels;
+  const sets = [];
+  neg.forEach(s => sets.push({label: s.name, data: s.values.map(v => -v), backgroundColor: col(s.key), stack: "s", below: true}));
+  pos.forEach(s => sets.push({label: s.name, data: s.values, backgroundColor: col(s.key), stack: "s", below: true}));
+  const posRow = L.map((_, j) => pos.reduce((t, s) => t + s.values[j], 0));
+  X0 = Math.max(0, ...posRow) + 6;
+  sets.push({label: " ", data: posRow.map(v => X0 - v), backgroundColor: "transparent", spacer: true, stack: "s"});
+  sets.push({label: N ? N.name : "No Idea", data: N ? N.values : L.map(() => 0), backgroundColor: p.N, stack: "s", neutral: true, noNeutral: !N});
+  return {
+    type: "bar", data: {labels: L, datasets: sets},
+    options: baseOpts({
+      x: {stacked: true, display: false},
+      y: {stacked: true, position: "left", grid: {display: false}, ticks: {autoSkip: false}}
+    }),
+    plugins: [valueLabels, whiteBg]
+  };
+}
+
+function stackedCfg(){
+  const rank = k => { const i = ORDER.indexOf(k); return i < 0 ? 9 : i; };
+  const sers = pctSeries().sort((a, b) => rank(a.key) - rank(b.key));
+  const datasets = sers.map((s, i) => ({label: s.name, data: s.values, backgroundColor: colorFor(s, i), stack: "s"}));
+  return {
+    type: "bar", data: {labels: data.labels, datasets},
+    options: baseOpts({
+      x: {stacked: true, min: 0, max: 100, grid: {display: false}, ticks: {callback: v => v + "%"}},
+      y: {stacked: true, grid: {display: false}, ticks: {autoSkip: false}}
+    }),
+    plugins: [valueLabels, whiteBg]
+  };
+}
+
+function groupedCfg(){
+  const datasets = data.series.map((s, i) => ({label: s.name, data: s.values, backgroundColor: colorFor(s, i)}));
+  return {
+    type: "bar", data: {labels: data.labels, datasets},
+    options: baseOpts({
+      x: {beginAtZero: true, grid: {display: false}, ticks: {callback: v => v}},
+      y: {grid: {display: false}, ticks: {autoSkip: false}}
+    }),
+    plugins: [valueLabels, whiteBg]
+  };
+}
+
+function render(){
+  showPalettes();
+  const msg = $("msg");
+  msg.textContent = ""; msg.className = "msg";
+  if (chart) { chart.destroy(); chart = null; }
+  X0 = null;
+  if (!data) { msg.textContent = "Upload a file, paste your table, or load the sample to begin."; return; }
+  UNIT = state.type === "grouped" ? "" : "%";
+  MIN_LABEL = state.type === "grouped" ? 0.5 : 2.5;
+  if (state.type === "diverging" && !data.series.some(s => s.key === "A" || s.key === "D" || s.key === "SA" || s.key === "SD")){
+    msg.textContent = "Diverging needs Agree and Disagree columns. Pick Stacked or Grouped for this data.";
+    msg.className = "msg err"; return;
+  }
+  const cfg = state.type === "diverging" ? divergingCfg() : state.type === "stacked" ? stackedCfg() : groupedCfg();
+  $("wrap").style.height = Math.max(320, data.labels.length * 46 + 110) + "px";
+  chart = new Chart($("cv"), cfg);
+}
+
+function apply(fn){
+  try { fn(); }
+  catch (err) { data = null; $("msg").textContent = err.message; $("msg").className = "msg err"; if (chart) { chart.destroy(); chart = null; } }
+}
+
+function showPalettes(){
+  const keys = ["SD","D","N","A","SA"];
+  const p = PALETTES[state.palette];
+  $("palettes").innerHTML = Object.keys(PALETTES).map(n => {
+    const q = PALETTES[n];
+    const sw = keys.map(k => `<i style="background:${q[k]}"></i>`).join("");
+    return `<button data-pal="${n}" class="${n === state.palette ? "active" : ""}"><span class="swatch">${sw}</span>${n}</button>`;
+  }).join("");
+  $("hex").innerHTML = keys.map(k => `<span><span class="swatch"><i style="background:${col(k)}"></i></span>${LABELS[k]} <b>${col(k)}</b></span>`).join("");
+}
+
+function setTypeActive(){
+  document.querySelectorAll("[data-type]").forEach(b => b.classList.toggle("active", b.dataset.type === state.type));
+}
+
+function loadSheet(name){
+  apply(() => { data = parseRows(XLSX.utils.sheet_to_json(wb.Sheets[name], {header: 1, defval: null, raw: true})); render(); });
+}
+
+$("file").onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    const buf = await f.arrayBuffer();
+    wb = XLSX.read(buf, {type: "array"});
+    const sel = $("sheet");
+    sel.innerHTML = wb.SheetNames.map(n => `<option>${n}</option>`).join("");
+    sel.style.display = wb.SheetNames.length > 1 ? "" : "none";
+    loadSheet(wb.SheetNames[0]);
+  } catch (err) {
+    data = null; $("msg").textContent = "Could not read that file: " + err.message; $("msg").className = "msg err";
+  }
+};
+$("sheet").onchange = e => loadSheet(e.target.value);
+$("applyPaste").onclick = () => {
+  wb = null; $("sheet").style.display = "none";
+  apply(() => {
+    const text = $("paste").value;
+    if (!text.trim()) throw new Error("Paste your table into the box first.");
+    data = parseRows(parseText(text));
+    render();
+  });
+};
+$("sample").onclick = () => {
+  wb = null; $("sheet").style.display = "none";
+  apply(() => { data = parseRows(SAMPLE_ROWS); if (!$("title").value) $("title").value = "Culture survey"; render(); });
+};
+$("title").oninput = render;
+$("palettes").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  state.palette = b.dataset.pal; showPalettes(); render();
+};
+document.querySelectorAll("[data-type]").forEach(b => b.onclick = () => { state.type = b.dataset.type; setTypeActive(); render(); });
+$("dl").onclick = () => {
+  if (!chart) return;
+  const name = ($("title").value || "chart").replace(/[^\w]+/g, "_");
+  const a = document.createElement("a");
+  a.href = chart.toBase64Image("image/png", 1);
+  a.download = `${name}_${state.type}_${state.palette.replace(/[^\w]+/g, "_")}.png`;
+  a.click();
+};
+
+$("fontUp").onclick = () => { LABEL_PX = Math.min(28, LABEL_PX + 1); render(); };
+$("fontDown").onclick = () => { LABEL_PX = Math.max(8, LABEL_PX - 1); render(); };
+showPalettes();
+setTypeActive();
+render();
+</script>
+</body>
+</html>
